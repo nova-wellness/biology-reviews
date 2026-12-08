@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1b3a31">
+<title>مراجعات الأحياء مع د. أمنية</title>
+<meta name="description" content="مراجعة أحياء للثانوية العامة: بطاقات تلخيص، كروت مراجعة، أسئلة اختيار من متعدد بشرح لكل إجابة، وامتحان نهائي بمؤقت.">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="مراجعات الأحياء">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app"></div>
+
+<nav class="nav" aria-label="التنقل">
+  <div class="nav-inner" id="nav"></div>
+</nav>
+
+<div class="install" id="install">
+  <div class="txt"><b>ثبّت التطبيق</b> على شاشتك وذاكره أوفلاين في أي وقت.</div>
+  <button class="btn sm" id="installBtn">تثبيت</button>
+  <button class="x" id="installX" aria-label="إغلاق">
+    <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+  </button>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="data.js"></script>
+<script>
+/* ============================================================
+   مراجعات الأحياء مع د. أمنية — app shell
+   ============================================================ */
+const $ = (s, r = document) => r.querySelector(s);
+const app = $('#app');
+const navEl = $('#nav');
+
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem('amn.' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('amn.' + k, JSON.stringify(v)); } catch (e) {} }
+};
+
+const S = {
+  unlock: LS.get('unlock', null),
+  prog: LS.get('prog', { ch: {} }),
+  dismissed: LS.get('installDismissed', false),
+  exam: null
+};
+S.unlock = S.unlock && DATA.codes.includes(S.unlock.code) ? S.unlock : null;
+
+const isUnlocked = () => !!S.unlock;
+const canOpen = ch => ch.status === 'ready' && (ch.free || isUnlocked());
+const readyChapters = () => DATA.chapters.filter(c => c.status === 'ready');
+const openChapters = () => readyChapters().filter(canOpen);
+
+function progOf(id) {
+  if (!S.prog.ch[id]) S.prog.ch[id] = { cardIdx: [], flash: [], quizBest: 0, quizTries: 0 };
+  return S.prog.ch[id];
+}
+function saveProg() { LS.set('prog', S.prog); }
+
+function chapterProgress(ch) {
+  if (ch.status !== 'ready') return 0;
+  const p = progOf(ch.id);
+  const a = ch.cards.length ? Math.min(1, (p.cardIdx || []).length / ch.cards.length) : 0;
+  const b = ch.flashcards.length ? Math.min(1, p.flash.length / ch.flashcards.length) : 0;
+  const c = Math.min(1, (p.quizBest || 0) / 70);
+  return Math.round(((a + b + c) / 3) * 100);
+}
+function overallProgress() {
+  const list = openChapters();
+  if (!list.length) return 0;
+  return Math.round(list.reduce((s, c) => s + chapterProgress(c), 0) / list.length);
+}
+
+const AR = n => String(n).replace(/[0-9]/g, d => '٠١٢٣٤٥٦٧٨٩'[d]);
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2400);
+}
+const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+/* ---------------- router ---------------- */
+const routes = ['home', 'chapters', 'chapter', 'exam', 'sub', 'about', 'admin'];
+let route = { name: 'home', id: null, tab: 'sum' };
+
+function parseHash() {
+  const h = (location.hash || '#/home').replace(/^#\/?/, '');
+  const parts = h.split('/');
+  const name = routes.includes(parts[0]) ? parts[0] : 'home';
+  return { name, id: parts[1] || null, tab: parts[2] || 'sum', extra: parts[3] || null };
+}
+function go(path) { location.hash = '#/' + path; }
+window.addEventListener('hashchange', () => { route = parseHash(); render(); window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' }); });
+
+/* ---------------- icons ---------------- */
+const ICO = {
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5"/>',
+  book: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M20 18v3H6.5A2.5 2.5 0 0 1 4 18.5"/>',
+  exam: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/>',
+  user: '<circle cx="12" cy="8.5" r="3.5"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.6v.6"/>'
+};
+const icon = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICO[k]}</svg>`;
+
+/* ---------------- shared bits ---------------- */
+function topbar(title, sub, backTo) {
+  return `<div class="topbar">
+    ${backTo ? `<button class="iconbtn" data-go="${backTo}" aria-label="رجوع">${icon('back')}</button>` : ''}
+    <div><h2>${esc(title)}</h2>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>
+    <div class="spacer"></div>
+    <button class="iconbtn" data-go="about" aria-label="عن التطبيق">${icon('info')}</button>
+  </div>`;
+}
+function foot() {
+  return `<footer class="appfoot">
+    <div class="brand">${esc(DATA.meta.appName)}</div>
+    <div>نسخة ${esc(DATA.meta.version)} — إعداد ${esc(DATA.meta.teacher)}</div>
+    <div>المحتوى العلمي قيد المراجعة النهائية من د. أمنية. الفصول المكتوبة مذكورة بالتفصيل في «عن التطبيق».</div>
+    <div style="margin-top:6px;opacity:.75" id="footTap">© ${new Date().getFullYear()} — جميع الحقوق محفوظة</div>
+  </footer>`;
+}
+function ring(pct) {
+  const r = 26, c = 2 * Math.PI * r, off = c - (pct / 100) * c;
+  return `<div class="ring">
+    <svg width="64" height="64" viewBox="0 0 64 64">
+      <circle cx="32" cy="32" r="${r}" stroke="rgba(246,239,224,.22)" stroke-width="5" fill="none"/>
+      <circle cx="32" cy="32" r="${r}" stroke="#d9b872" stroke-width="5" fill="none"
+        stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${off}"/>
+    </svg>
+    <div class="val">${AR(pct)}%<small>إنجاز</small></div>
+  </div>`;
+}
+
+/* ---------------- views ---------------- */
+function viewHome() {
+  const pct = overallProgress();
+  const first = openChapters()[0];
+  const nextCh = openChapters().find(c => chapterProgress(c) < 100) || first;
+  return `<div class="view">
+    <div class="hero">
+      <div class="eyebrow">مراجعة أحياء · ثانوية عامة</div>
+      <h1>مراجعات الأحياء<br>مع د. أمنية</h1>
+      <p>تلخيص مركّز، كروت مراجعة سريعة، وأسئلة بشرح لكل إجابة. ذاكر من موبايلك، أوفلاين، وفي أي وقت.</p>
+      <div class="row">
+        ${ring(pct)}
+        <div style="flex:1">
+          ${nextCh ? `<button class="btn" data-go="chapter/${nextCh.id}">${pct > 0 ? 'كمّل من حيث وقفت' : 'ابدأ المراجعة'}</button>` : ''}
+        </div>
+      </div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-head"><h3>الفصول</h3><span class="hint">${AR(readyChapters().length)} جاهز · ${AR(DATA.chapters.length - readyChapters().length)} قيد التجهيز</span></div>
+      ${DATA.chapters.slice(0, 4).map(chapterCard).join('')}
+      <button class="btn flat block" data-go="chapters">كل الفصول</button>
+    </div>
+
+    <div class="sec">
+      <div class="sec-head"><h3>امتحان شامل</h3></div>
+      <div class="note-card">
+        امتحان بمؤقت على الفصول المفتوحة، ونتيجة تفصيلية بمراجعة كل سؤال.
+        <div style="margin-top:12px"><button class="btn solid sm" data-go="exam">ابدأ امتحان</button></div>
+      </div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-head"><h3>الاشتراك</h3></div>
+      ${isUnlocked()
+        ? `<div class="note-card" style="background:rgba(45,107,86,.10);border-color:rgba(45,107,86,.25);color:#1f5c49">اشتراكك مفعّل ✅ كل الفصول المكتوبة مفتوحة. كودك: <b dir="ltr">${esc(S.unlock.code)}</b></div>`
+        : `<div class="note-card">الفصل الأول مفتوح مجانًا. باقي الفصول بتتفتح بكود اشتراك الترم من د. أمنية.
+            <div style="margin-top:12px"><button class="btn sm" data-go="sub">اشتراك الترم</button></div></div>`}
+    </div>
+    ${foot()}
+  </div>`;
+}
+
+function chapterCard(ch) {
+  const p = chapterProgress(ch);
+  const state = ch.status !== 'ready' ? 'soon' : (canOpen(ch) ? '' : 'locked');
+  const badge = ch.status !== 'ready'
+    ? '<span class="badge soon">قيد التجهيز</span>'
+    : ch.free ? '<span class="badge ok">مفتوح مجانًا</span>'
+    : canOpen(ch) ? '<span class="badge ok">مفتوح باشتراكك</span>' : '<span class="badge lock">باشتراك</span>';
+  return `<button class="chap ${state}" data-go="chapter/${ch.id}">
+    <span class="n">${AR(ch.no)}</span>
+    <h4>${esc(ch.title)}</h4>
+    <div class="meta">${badge}${ch.status === 'ready' ? `<span>${AR(ch.cards.length)} بطاقة</span><span>·</span><span>${AR(ch.quiz.length)} سؤال</span>` : `<span>${esc(ch.topic.split('—')[0].trim())}</span>`}</div>
+    ${ch.status === 'ready' ? `<div class="bar"><i style="width:${p}%"></i></div>` : `<div class="meta" style="margin-top:8px;opacity:.85">${esc(ch.subtitle)}</div>`}
+  </button>`;
+}
+
+function viewChapters() {
+  const ready = readyChapters(), soon = DATA.chapters.filter(c => c.status !== 'ready');
+  return `<div class="view">
+    ${topbar('الفصول', 'اختر الفصل اللي عايز تراجعه', 'home')}
+    ${ready.map(chapterCard).join('')}
+    <div class="sec"><div class="sec-head"><h3>قيد التجهيز</h3><span class="hint">هتتضاف قريب</span></div>
+    ${soon.map(chapterCard).join('')}</div>
+    ${foot()}
+  </div>`;
+}
+
+function viewChapter(id, tab) {
+  const ch = DATA.chapters.find(c => c.id === id);
+  if (!ch) return `<div class="view">${topbar('مش موجود', '', 'chapters')}<div class="empty">الفصل غير موجود.</div></div>`;
+  if (ch.status !== 'ready') {
+    return `<div class="view">${topbar('الفصل ' + AR(ch.no), '', 'chapters')}
+      <div class="ch-head"><h1>${esc(ch.title)}</h1><p>${esc(ch.subtitle)}</p></div>
+      <div class="lockmsg"><div class="ico">✍️</div><h4>الفصل ده لسه بيتكتب</h4>
+        <p>المحتوى بيتكتب وبيتراجع سؤال سؤال قبل ما ينزل، مش هينزل ناقص. الفصول الجاهزة مفتوحة دلوقتي.</p>
+        <button class="btn sm" data-go="chapters">شوف الفصول الجاهزة</button></div>${foot()}</div>`;
+  }
+  if (!canOpen(ch)) {
+    return `<div class="view">${topbar('الفصل ' + AR(ch.no), '', 'chapters')}
+      <div class="ch-head"><h1>${esc(ch.title)}</h1><p>${esc(ch.subtitle)}</p></div>
+      <div class="lockmsg"><div class="ico">🔒</div><h4>الفصل ده ضمن اشتراك الترم</h4>
+        <p>الفصل الأول مفتوح مجانًا وجرّبه الأول. لو عجبك، فعّل اشتراك الترم بكود من د. أمنية وكل الفصول هتفتح.</p>
+        <button class="btn sm" data-go="sub">اشتراك الترم</button></div>${foot()}</div>`;
+  }
+  const p = progOf(ch.id);
+  let body = '';
+  if (tab === 'sum') body = viewSummary(ch);
+  else if (tab === 'flash') body = viewFlash(ch);
+  else if (tab === 'quiz') body = viewQuiz(ch);
+  return `<div class="view">
+    ${topbar('الفصل ' + AR(ch.no), ch.title, 'chapters')}
+    <div class="ch-head">
+      <h1>${esc(ch.title)}</h1>
+      <p>${esc(ch.subtitle)}</p>
+      <div class="meta" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <span class="badge">${AR(ch.cards.length)} بطاقة تلخيص</span>
+        <span class="badge">${AR(ch.flashcards.length)} كارت</span>
+        <span class="badge">${AR(ch.quiz.length)} سؤال</span>
+        <span class="badge ok">${AR(chapterProgress(ch))}% إنجاز</span>
+      </div>
+    </div>
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="${tab === 'sum'}" data-go="chapter/${ch.id}/sum">ملخص</button>
+      <button role="tab" aria-selected="${tab === 'flash'}" data-go="chapter/${ch.id}/flash">كروت</button>
+      <button role="tab" aria-selected="${tab === 'quiz'}" data-go="chapter/${ch.id}/quiz">اختبار</button>
+    </div>
+    <div id="tabbody">${body}</div>
+    <div class="sec"><button class="btn ghost block" style="color:var(--green);background:rgba(31,75,63,.07);border-color:var(--line-2)" data-go="exam/${ch.id}">امتحان على الفصل بمؤقت</button></div>
+    ${foot()}
+  </div>`;
+}
+
+function viewSummary(ch) {
+  const p = progOf(ch.id);
+  setTimeout(() => {
+    const els = [...document.querySelectorAll('.sumbox')];
+    const reveal = (el, i) => {
+      el.classList.add('in');
+      if (!p.cardIdx.includes(i)) { p.cardIdx.push(i); saveProg(); }
+    };
+    if ('IntersectionObserver' in window) {
+      const io = new IntersectionObserver(es => es.forEach(e => {
+        if (e.isIntersecting) { reveal(e.target, els.indexOf(e.target)); io.unobserve(e.target); }
+      }), { rootMargin: '0px 0px -12% 0px', threshold: 0.35 });
+      els.forEach(e => io.observe(e));
+    } else els.forEach((e, i) => reveal(e, i));
+  }, 40);
+  return ch.cards.map((c, i) => `<div class="sumbox"><div class="k">${esc(c.t)}<span>${AR(i + 1)}</span></div><p>${c.b}</p></div>`).join('');
+}
+
+function viewFlash(ch) {
+  const p = progOf(ch.id);
+  return `<div id="flashwrap">${flashCardHTML(ch, 0)}</div>`;
+}
+function flashCardHTML(ch, i) {
+  const p = progOf(ch.id);
+  const f = ch.flashcards[i];
+  const known = p.flash.includes(i);
+  return `<div class="deck">
+      <div class="flash" id="flash" data-i="${i}">
+        <div class="face front">
+          <div class="lbl">كارت ${AR(i + 1)} من ${AR(ch.flashcards.length)}</div>
+          <div class="q">${esc(f.q)}</div>
+          <div class="tip">اضغط على الكارت تشوف الإجابة</div>
+          <div class="idx">${known ? '✅ اتقفل' : ''}</div>
+        </div>
+        <div class="face back">
+          <div class="lbl">الإجابة</div>
+          <div class="a">${f.a}</div>
+          <div class="idx">${AR(i + 1)} / ${AR(ch.flashcards.length)}</div>
+        </div>
+      </div>
+    </div>
+    <div class="flash-actions">
+      <button class="btn flat sm" id="fPrev" ${i === 0 ? 'disabled' : ''}>السابق</button>
+      <button class="btn solid sm" id="fKnown">أعرفها ✓</button>
+      <button class="btn sm" id="fNext">${i === ch.flashcards.length - 1 ? 'خلصت' : 'التالي'}</button>
+    </div>
+    <div class="qbar" style="margin-top:16px"><i style="width:${(p.flash.length / ch.flashcards.length) * 100}%"></i></div>
+    <div class="hintline">${AR(p.flash.length)} من ${AR(ch.flashcards.length)} كارت متقفل</div>`;
+}
+
+function viewQuiz(ch) {
+  return `<div id="quizwrap">${quizStartHTML(ch)}</div>`;
+}
+function quizStartHTML(ch) {
+  const p = progOf(ch.id);
+  return `<div class="note-card" style="background:rgba(31,75,63,.06);border-color:var(--line-2);color:var(--ink-2)">
+      <b>${AR(ch.quiz.length)} سؤال</b> اختيار من متعدد، وكل إجابة ليها شرح. تقدر تعيده زي ما تحب.
+      ${p.quizBest ? `<div style="margin-top:8px">أحسن نتيجة: <b>${AR(p.quizBest)}%</b></div>` : ''}
+      <div style="margin-top:12px"><button class="btn solid sm" id="quizStart">ابدأ الاختبار</button></div>
+    </div>`;
+}
+
+/* ---------------- quiz engine ---------------- */
+let Q = null;
+function startQuiz(ch) {
+  Q = { ch, list: ch.quiz.map((q, i) => i), at: 0, right: 0, answers: [], mode: 'quiz' };
+  paintQuestion();
+}
+function paintQuestion() {
+  const ch = Q.ch, idx = Q.list[Q.at], q = ch.quiz[idx];
+  const wrap = $('#quizwrap');
+  wrap.innerHTML = `<div class="qwrap">
+    <div class="qmeta"><span>سؤال ${AR(Q.at + 1)} من ${AR(Q.list.length)}</span><div class="qbar"><i style="width:${(Q.at / Q.list.length) * 100}%"></i></div>${Q.mode === 'exam' ? `<span class="timer" id="timer">—</span>` : ''}</div>
+    <p class="qtext">${q.q}</p>
+    <div id="opts">${q.o.map((o, i) => `<button class="opt" data-opt="${i}"><span class="letter">${['أ', 'ب', 'ج', 'د'][i]}</span><span>${esc(o)}</span></button>`).join('')}</div>
+    <div id="after"></div>
+  </div>`;
+  wrap.querySelectorAll('.opt').forEach(b => b.addEventListener('click', () => answer(+b.dataset.opt)));
+}
+function answer(pick) {
+  const ch = Q.ch, idx = Q.list[Q.at], q = ch.quiz[idx];
+  if (Q.answered) return;
+  Q.answered = true;
+  const ok = pick === q.c;
+  if (ok) Q.right++;
+  Q.answers.push({ idx, pick, ok });
+  const opts = document.querySelectorAll('.opt');
+  opts.forEach((b, i) => {
+    b.disabled = true;
+    if (i === q.c) b.classList.add('correct');
+    else if (i === pick) b.classList.add('wrong');
+    else b.classList.add('dim');
+  });
+  const notes = q.x && q.x.length ? `<div class="note ${ok ? 'ok' : 'no'}">${ok ? 'إجابتك صح.' : 'الإجابة الصح: ' + esc(q.o[q.c]) + '.'}</div>` : '';
+  const otherNotes = q.x && q.x.length ? q.x.map((n, i) => i === q.c || !n ? '' : `<div class="note">${esc(n)}</div>`).join('') : '';
+  $('#after').innerHTML = `${notes}<div class="explain"><h5>الشرح</h5><p>${esc(q.e)}</p></div>${otherNotes}
+    <div style="margin-top:14px"><button class="btn solid block" id="nextQ">${Q.at === Q.list.length - 1 ? 'شوف النتيجة' : 'السؤال اللي بعده'}</button></div>`;
+  $('#nextQ').addEventListener('click', nextQuestion);
+  $('#after').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+function nextQuestion() {
+  Q.answered = false;
+  Q.at++;
+  if (Q.at >= Q.list.length) return finishQuiz();
+  paintQuestion();
+  $('#tabbody')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function finishQuiz() {
+  const ch = Q.ch;
+  const pct = Math.round((Q.right / Q.list.length) * 100);
+  const p = progOf(ch.id);
+  if (Q.mode === 'quiz') {
+    p.quizTries = (p.quizTries || 0) + 1;
+    p.quizBest = Math.max(p.quizBest || 0, pct);
+    saveProg();
+  }
+  const wrap = $('#quizwrap');
+  const msg = pct >= 85 ? 'ممتاز، الفصل ده في جيبك.' : pct >= 60 ? 'كويس، محتاج مراجعة سريعة على اللي غلط.' : 'راجع الملخص والكروت تاني، وبعدها أعِد الاختبار.';
+  wrap.innerHTML = `<div class="score">
+      <div class="big">${AR(pct)}%</div>
+      <div class="lbl">${AR(Q.right)} صح من ${AR(Q.list.length)}</div>
+      <div class="msg">${msg}</div>
+      <div class="btns">
+        <button class="btn" id="again">أعِد الاختبار</button>
+        <button class="btn ghost" data-go="chapter/${ch.id}/flash">راجع الكروت</button>
+      </div>
+    </div>
+    <div class="sec"><div class="sec-head"><h3>مراجعة الإجابات</h3></div>
+    ${Q.answers.map(a => { const q = ch.quiz[a.idx]; return `<div class="sumbox in" style="padding:14px 15px">
+        <div class="k" style="font-size:.95rem">${a.ok ? '✅' : '❌'} ${q.q}<span></span></div>
+        <p style="font-size:.86rem">${a.ok ? '' : `إجابتك: ${esc(q.o[a.pick])}<br>`}الصح: <b>${esc(q.o[q.c])}</b></p>
+        <div class="note" style="margin-top:8px">${esc(q.e)}</div></div>`; }).join('')}
+    </div>`;
+  const again = $('#again'); if (again) again.addEventListener('click', () => startQuiz(ch));
+}
+
+/* ---------------- exam ---------------- */
+function viewExam(preId) {
+  const list = openChapters();
+  if (!list.length) return `<div class="view">${topbar('امتحان شامل', '', 'home')}<div class="empty">مفيش فصول مفتوحة.</div></div>`;
+  const total = list.reduce((s, c) => s + c.quiz.length, 0);
+  return `<div class="view">
+    ${topbar('امتحان شامل', 'بمؤقت ونتيجة تفصيلية', 'home')}
+    <div class="note-card" style="background:rgba(31,75,63,.06);border-color:var(--line-2);color:var(--ink-2)">
+      هنجمع أسئلة من الفصول اللي تختارها، والوقت بيتحسب على عدد الأسئلة (دقيقة وربع للسؤال). في الآخر تشوف درجتك ومراجعة كل سؤال.
+    </div>
+    <div class="sec">
+      <div class="sec-head"><h3>الفصول</h3><span class="hint">${AR(total)} سؤال متاح</span></div>
+      ${list.map(c => `<label class="pick"><input type="checkbox" value="${c.id}" ${!preId || preId === c.id ? 'checked' : ''}><span class="t">${esc(c.title)}</span><span class="c">${AR(c.quiz.length)} سؤال</span></label>`).join('')}
+      <div class="pick"><span class="t">عدد الأسئلة</span>
+        <select id="qcount" style="margin-inline-start:auto;padding:8px 10px;border-radius:10px;border:1px solid var(--line-2);background:#fffdf7;font-family:inherit">
+          <option value="10">١٠</option><option value="15" selected>١٥</option><option value="20">٢٠</option><option value="0">كل الأسئلة</option>
+        </select>
+      </div>
+      <button class="btn solid block" id="examStart" style="margin-top:14px">ابدأ الامتحان</button>
+    </div>
+    ${foot()}
+  </div>`;
+}
+function startExam() {
+  const ids = [...document.querySelectorAll('.pick input:checked')].map(i => i.value);
+  const chs = openChapters().filter(c => ids.includes(c.id));
+  if (!chs.length) return toast('اختار فصل واحد على الأقل');
+  let pool = [];
+  chs.forEach(c => c.quiz.forEach((q, i) => pool.push({ ch: c, idx: i })));
+  const want = +$('#qcount').value || pool.length;
+  pool = shuffle(pool).slice(0, Math.min(want, pool.length));
+  const secs = pool.length * 75;
+  const wrap = app;
+  wrap.innerHTML = `<div class="view">${topbar('امتحان شامل', '', 'home')}<div id="quizwrap"></div></div>`;
+  Q = { ch: null, pool, list: pool.map((_, i) => i), at: 0, right: 0, answers: [], mode: 'exam', left: secs, multi: chs };
+  paintExamQuestion();
+  clearInterval(Q.tick);
+  Q.tick = setInterval(() => {
+    Q.left--;
+    const t = $('#timer');
+    if (t) {
+      const m = Math.floor(Math.max(0, Q.left) / 60), s = Math.max(0, Q.left) % 60;
+      t.textContent = `${AR(m)}:${AR(String(s).padStart(2, '0'))}`;
+      t.classList.toggle('warn', Q.left <= 60);
+    }
+    if (Q.left <= 0) { clearInterval(Q.tick); toast('انتهى الوقت'); examFinish(); }
+  }, 1000);
+}
+function paintExamQuestion() {
+  const item = Q.pool[Q.at], q = item.ch.quiz[item.idx];
+  $('#quizwrap').innerHTML = `<div class="qwrap">
+    <div class="qmeta"><span>${AR(Q.at + 1)} / ${AR(Q.pool.length)}</span><div class="qbar"><i style="width:${(Q.at / Q.pool.length) * 100}%"></i></div><span class="timer" id="timer">—</span></div>
+    <div class="hintline" style="margin:0 0 6px">${esc(item.ch.title)}</div>
+    <p class="qtext">${q.q}</p>
+    <div>${q.o.map((o, i) => `<button class="opt" data-opt="${i}"><span class="letter">${['أ', 'ب', 'ج', 'د'][i]}</span><span>${esc(o)}</span></button>`).join('')}</div>
+  </div>`;
+  document.querySelectorAll('.opt').forEach(b => b.addEventListener('click', () => {
+    const pick = +b.dataset.opt;
+    if (pick === q.c) Q.right++;
+    Q.answers.push({ item, pick, ok: pick === q.c });
+    Q.at++;
+    if (Q.at >= Q.pool.length) examFinish(); else paintExamQuestion();
+  }));
+}
+function examFinish() {
+  clearInterval(Q.tick);
+  const pct = Math.round((Q.right / Q.pool.length) * 100);
+  $('#quizwrap').innerHTML = `<div class="score">
+      <div class="big">${AR(pct)}%</div>
+      <div class="lbl">${AR(Q.right)} صح من ${AR(Q.pool.length)}</div>
+      <div class="msg">${pct >= 85 ? 'نتيجة قوية، استمر.' : pct >= 60 ? 'محتاج مراجعة على الأسئلة الغلط.' : 'ابدأ بمراجعة الملخص والكروت.'}</div>
+      <div class="btns"><button class="btn" data-go="exam">امتحان تاني</button><button class="btn ghost" data-go="home">الرئيسية</button></div>
+    </div>
+    <div class="sec"><div class="sec-head"><h3>المراجعة</h3></div>
+    ${Q.answers.map(a => { const q = a.item.ch.quiz[a.item.idx]; return `<div class="sumbox in" style="padding:14px 15px">
+      <div class="k" style="font-size:.95rem">${a.ok ? '✅' : '❌'} ${q.q}<span></span></div>
+      <p style="font-size:.86rem">${a.ok ? '' : `إجابتك: ${esc(q.o[a.pick])}<br>`}الصح: <b>${esc(q.o[q.c])}</b></p>
+      <div class="note" style="margin-top:8px">${esc(q.e)}</div></div>`; }).join('')}</div>`;
+}
+const shuffle = a => a.map(v => [Math.random(), v]).sort((x, y) => x[0] - y[0]).map(v => v[1]);
+
+/* ---------------- subscription ---------------- */
+function viewSub() {
+  const price = DATA.meta.price;
+  return `<div class="view">
+    ${topbar('اشتراك الترم', 'كل الفصول بكود واحد', 'home')}
+    ${isUnlocked() ? `<div class="note-card" style="background:rgba(45,107,86,.10);border-color:rgba(45,107,86,.25);color:#1f5c49">
+        اشتراكك مفعّل ✅<br>الكود: <b dir="ltr">${esc(S.unlock.code)}</b><br><span style="font-size:.8rem;opacity:.85">فاتح كل الفصول المكتوبة لحد دلوقتي، وأي فصل جديد ينزل هيتفتح تلقائيًا.</span>
+      </div>` : ''}
+    <div class="sec"><div class="sec-head"><h3>الباقات</h3></div>
+      <div class="plans">
+        <div class="plan hero-plan">
+          <h4>اشتراك الترم</h4>
+          <div class="price">${AR(price.amount)} <small>${esc(price.currency)} / ${esc(price.label)}</small></div>
+          <ul>
+            <li>كل الفصول المكتوبة مفتوحة</li>
+            <li>كل فصل جديد ينزل يفتح لك تلقائيًا</li>
+            <li>كروت مراجعة وأسئلة بشرح لكل إجابة</li>
+            <li>امتحانات بمؤقت ومراجعة تفصيلية</li>
+            <li>شغال أوفلاين بعد أول فتح</li>
+          </ul>
+          <div style="font-size:.78rem;opacity:.75">السعر والتفاصيل من د. أمنية — الدفع عليها هي (فودافون كاش أو تحويل)، والتطبيق مالوش أي دفع إلكتروني.</div>
+        </div>
+        <div class="plan">
+          <h4>الفصل الأول</h4>
+          <div class="price">مجانًا <small>للتجربة</small></div>
+          <ul><li>ملخص كامل + كروت + اختبار</li><li>من غير أي كود</li></ul>
+          <button class="btn flat block" data-go="chapter/${DATA.chapters[0].id}">جرّبه دلوقتي</button>
+        </div>
+      </div>
+    </div>
+    <div class="codebox">
+      <label for="codein">عندك كود اشتراك؟ اكتبه هنا</label>
+      <div class="row">
+        <input id="codein" placeholder="AMNIA-XXXX-XXXX" autocomplete="off" spellcheck="false">
+        <button class="btn solid" id="activate">تفعيل</button>
+      </div>
+      <div class="hintline">الكود بيجي من د. أمنية على واتساب <b dir="ltr">${esc(DATA.meta.whatsapp)}</b> بعد الدفع. لو الكود مش شغال، ابعتهولها تاني.</div>
+    </div>
+    ${foot()}
+  </div>`;
+}
+function activate() {
+  const v = ($('#codein').value || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!v) return toast('اكتب الكود الأول');
+  if (DATA.codes.includes(v)) {
+    S.unlock = { code: v, at: Date.now() };
+    LS.set('unlock', S.unlock);
+    toast('تم التفعيل ✅ كل الفصول مفتوحة');
+    render();
+  } else {
+    toast('الكود غير صحيح — راجعيه مع د. أمنية');
+  }
+}
+
+/* ---------------- about + admin ---------------- */
+function viewAbout() {
+  const ready = readyChapters(), soon = DATA.chapters.filter(c => c.status !== 'ready');
+  return `<div class="view">
+    ${topbar('عن التطبيق', 'المحتوى والمصادر', 'home')}
+    <div class="sec"><div class="sec-head"><h3>الفصول المكتوبة</h3></div>
+      ${ready.map(c => `<div class="sumbox in" style="padding:14px 15px">
+        <div class="k" style="font-size:1rem">${esc(c.title)}<span></span></div>
+        <p style="font-size:.85rem">${esc(c.topic)}</p>
+        <div class="kv"><span class="k">المحتوى</span><span class="v">${AR(c.cards.length)} بطاقة تلخيص · ${AR(c.flashcards.length)} كارت · ${AR(c.quiz.length)} سؤال بشرح</span></div>
+      </div>`).join('')}
+    </div>
+    <div class="sec"><div class="sec-head"><h3>قيد التجهيز</h3></div>
+      <div class="note-card">${soon.map(c => esc(c.title)).join(' · ')}<br><span style="font-size:.8rem">مش هينزل ناقص — كل فصل بيتكتب وبيتراجع قبل النشر.</span></div>
+    </div>
+    <div class="sec"><div class="sec-head"><h3>ملاحظات</h3></div>
+      <div class="kv"><span class="k">المحتوى</span><span class="v">مكتوب بأسلوب شرح أصلي، ومش منقول من كتاب المنهج.</span></div>
+      <div class="kv"><span class="k">الأسئلة</span><span class="v">أسئلة تدريبية من إعداد التطبيق، مش أسئلة امتحانات رسمية.</span></div>
+      <div class="kv"><span class="k">التقدم</span><span class="v">محفوظ على الجهاز نفسه. لو مسحت بيانات المتصفح بيتمسح.</span></div>
+      <div class="kv"><span class="k">الاشتراك</span><span class="v">كود بيتفعّل على الجهاز. الكود الواحد بيشتغل على أكتر من جهاز — التفعيل أخلاقي بين المعلم والطالب.</span></div>
+      <div class="kv"><span class="k">الإصدار</span><span class="v">${esc(DATA.meta.version)}</span></div>
+    </div>
+    ${foot()}
+  </div>`;
+}
+function viewAdmin() {
+  return `<div class="view">
+    ${topbar('لوحة د. أمنية', 'أكواد الاشتراك', 'home')}
+    <div class="note-card">دي أكواد الاشتراك الجاهزة. الكود اللي بتديه للطالب بعد ما تتحصلي منه. الأكواد دي في ملف التطبيق نفسه، فلو عايزة أكواد جديدة قولّي وأنا أضيفها.</div>
+    <div class="sec"><div class="sec-head"><h3>الأكواد (${AR(DATA.codes.length)})</h3></div>
+      ${DATA.codes.map((c, i) => `<div class="kv"><span class="k">${AR(i + 1)}</span><span class="v" dir="ltr" style="font-weight:600;letter-spacing:1px">${esc(c)}</span></div>`).join('')}
+    </div>
+    <div class="sec"><div class="sec-head"><h3>السعر الحالي</h3></div>
+      <div class="kv"><span class="k">السعر</span><span class="v">${AR(DATA.meta.price.amount)} ${esc(DATA.meta.price.currency)} / ${esc(DATA.meta.price.label)} (تجريبي — يتعدل من ملف data.js)</span></div>
+    </div>
+    ${foot()}
+  </div>`;
+}
+
+/* ---------------- nav ---------------- */
+function paintNav() {
+  const items = [
+    ['home', 'الرئيسية', 'home'],
+    ['chapters', 'الفصول', 'book'],
+    ['exam', 'امتحان', 'exam'],
+    ['sub', 'اشتراكي', 'user']
+  ];
+  navEl.innerHTML = items.map(([r, label, ic]) =>
+    `<button data-go="${r}" aria-current="${route.name === r || (r === 'chapters' && route.name === 'chapter')}">${icon(ic)}<span>${label}</span></button>`).join('');
+}
+
+/* ---------------- render ---------------- */
+function render() {
+  route = parseHash();
+  if (route.name === 'home') app.innerHTML = viewHome();
+  else if (route.name === 'chapters') app.innerHTML = viewChapters();
+  else if (route.name === 'chapter') app.innerHTML = viewChapter(route.id, route.tab);
+  else if (route.name === 'exam') app.innerHTML = viewExam(route.id);
+  else if (route.name === 'sub') app.innerHTML = viewSub();
+  else if (route.name === 'about') app.innerHTML = viewAbout();
+  else if (route.name === 'admin') app.innerHTML = viewAdmin();
+  paintNav();
+  bind();
+  if (route.name === 'chapter' && route.tab === 'quiz' && route.extra === 'auto') {
+    const ch = DATA.chapters.find(c => c.id === route.id);
+    if (ch && canOpen(ch)) startQuiz(ch);
+  }
+}
+
+function bind() {
+  app.querySelectorAll('[data-go]').forEach(el => el.addEventListener('click', e => {
+    e.preventDefault(); go(el.dataset.go);
+  }));
+  const act = $('#activate'); if (act) act.addEventListener('click', activate);
+  const ci = $('#codein'); if (ci) ci.addEventListener('keydown', e => { if (e.key === 'Enter') activate(); });
+  const qs = $('#quizStart'); if (qs) qs.addEventListener('click', () => startQuiz(DATA.chapters.find(c => c.id === route.id)));
+  const es = $('#examStart'); if (es) es.addEventListener('click', startExam);
+
+  const flash = $('#flash');
+  if (flash) {
+    flash.addEventListener('click', () => flash.classList.toggle('flipped'));
+    const ch = DATA.chapters.find(c => c.id === route.id);
+    const i = +flash.dataset.i;
+    const p = progOf(ch.id);
+    $('#fPrev')?.addEventListener('click', () => { $('#flashwrap').innerHTML = flashCardHTML(ch, Math.max(0, i - 1)); bind(); });
+    $('#fNext')?.addEventListener('click', () => {
+      if (i === ch.flashcards.length - 1) { toast('خلصت الكروت 👏'); go('chapter/' + ch.id + '/quiz'); return; }
+      $('#flashwrap').innerHTML = flashCardHTML(ch, i + 1); bind();
+    });
+    $('#fKnown')?.addEventListener('click', () => {
+      if (!p.flash.includes(i)) { p.flash.push(i); saveProg(); }
+      if (i === ch.flashcards.length - 1) { toast('خلصت كل الكروت 👏'); go('chapter/' + ch.id + '/quiz'); return; }
+      $('#flashwrap').innerHTML = flashCardHTML(ch, i + 1); bind();
+    });
+  }
+
+  const ft = $('#footTap');
+  if (ft) {
+    let taps = 0, t;
+    ft.addEventListener('click', () => {
+      taps++; clearTimeout(t); t = setTimeout(() => (taps = 0), 900);
+      if (taps >= 3) { taps = 0; go('admin'); }
+    });
+  }
+}
+
+/* ---------------- install + sw ---------------- */
+let deferred = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; showInstall(); });
+function showInstall() {
+  if (S.dismissed) return;
+  const el = $('#install');
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (standalone) return;
+  el.classList.add('show');
+  document.documentElement.style.setProperty('--nav-h', '74px');
+}
+$('#installBtn').addEventListener('click', async () => {
+  if (deferred) { deferred.prompt(); deferred = null; $('#install').classList.remove('show'); }
+  else toast('من قائمة المتصفح اختار «إضافة إلى الشاشة الرئيسية»');
+});
+$('#installX').addEventListener('click', () => { S.dismissed = true; LS.set('installDismissed', true); $('#install').classList.remove('show'); });
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+
+/* first paint */
+route = parseHash();
+render();
+const NOINSTALL = new URLSearchParams(location.search).get('noinstall') === '1';
+if (!NOINSTALL) setTimeout(showInstall, 2200);
+</script>
+</body>
+</html>
